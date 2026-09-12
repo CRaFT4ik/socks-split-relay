@@ -1094,6 +1094,24 @@ class SocksProxy(BaseRequestHandler):
         # EWOULDBLOCK/EAGAIN and the connection would be torn down mid-stream.
         # Instead we buffer unsent bytes per direction and only write when the
         # destination socket reports itself writable.
+
+        # Enable TCP keepalive so a silently-dead peer (the upstream/VPN dropped
+        # the flow with no FIN/RST) is detected and its sockets reaped, instead
+        # of this handler blocking in select() forever and leaking fds. Keepalive
+        # only tears down genuinely unreachable peers: a live-but-idle connection
+        # answers the probes and stays up, so quiet long-lived tunnels are not
+        # affected. Best-effort — never fatal, and skipped for socket types that
+        # do not support the options (e.g. AF_UNIX in tests).
+        for s in (client, remote):
+            try:
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+                if hasattr(socket, 'TCP_KEEPALIVE'):        # macOS: idle secs before probing
+                    s.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPALIVE, 120)
+                elif hasattr(socket, 'TCP_KEEPIDLE'):       # Linux equivalent
+                    s.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPIDLE, 120)
+            except OSError:
+                pass
+
         sel = selectors.DefaultSelector()
         client.setblocking(False)
         remote.setblocking(False)
