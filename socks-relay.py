@@ -520,10 +520,6 @@ class SocksProxy(BaseRequestHandler):
         # --- DNS-split / direct-net dispatch (checked BEFORE any upstream
         # socket is created; see the ROUTING section in the file header) ---
         dest_ip = _as_ip(address)
-        # The IP a DOMAIN destination resolved to, for the CONNECT log. Set by
-        # _dest_in_direct_nets (the resolution it already does to pick the path);
-        # stays None for IP-literal destinations, which already show the address.
-        self._dest_ip = None
 
         # 1. DNS-split: enabled + -I set + IP-literal destination + port 53.
         if (DNS_SPLIT_SOURCE is not None and BIND_INTERFACE
@@ -557,7 +553,7 @@ class SocksProxy(BaseRequestHandler):
                 remote.connect((address, port))
             except Exception as err:
                 logger.error("%s CONNECT %s:%s%s path=%s → %s"
-                             % (self.cid, address, port, self._ipnote(), path, _err_text(err)))
+                             % (self.cid, address, port, self._peernote(remote, dest_ip, path), path, _err_text(err)))
                 # Map the failure to a meaningful RFC 1928 reply code so the
                 # client can distinguish "refused" from "unreachable" etc.
                 errno_val = getattr(err, 'errno', None)
@@ -570,7 +566,7 @@ class SocksProxy(BaseRequestHandler):
                 self.sendall(self.request, self.generate_failed_reply(rep))
                 return
 
-            logger.info('%s CONNECT %s:%s%s path=%s → ok' % (self.cid, address, port, self._ipnote(), path))
+            logger.info('%s CONNECT %s:%s%s path=%s → ok' % (self.cid, address, port, self._peernote(remote, dest_ip, path), path))
 
             bind_address = remote.getsockname()
             # Use _pack_reply so an IPv6 bind address (possible now that the
@@ -598,37 +594,35 @@ class SocksProxy(BaseRequestHandler):
                 if dest_ip.version == net.version and dest_ip in net:
                     return True
             return False
-        # ATYP=DOMAIN: resolve on the host to test the mask. Remember the address
-        # for the CONNECT log (self._dest_ip): the matched direct-net address when
-        # there is one — it is why the path is direct — else the first resolved.
+        # ATYP=DOMAIN: resolve on the host to test the mask.
         try:
             infos = socket.getaddrinfo(address, None, 0, socket.SOCK_STREAM)
         except OSError:
             return False
-        first = matched = None
         for family, _, _, _, sockaddr in infos:
             try:
                 addr = ipaddress.ip_address(sockaddr[0])
             except ValueError:
                 continue
-            if first is None:
-                first = addr
             for net in DIRECT_NETS:
                 # Family-guard: `v6 in v4net` raises TypeError.
                 if addr.version == net.version and addr in net:
-                    matched = addr
-                    break
-            if matched is not None:
-                break
-        rep = matched if matched is not None else first
-        self._dest_ip = str(rep) if rep is not None else None
-        return matched is not None
+                    return True
+        return False
 
-    def _ipnote(self):
-        """' [ip]' for a DOMAIN CONNECT whose address was resolved, else '' —
-        so the log shows where the name pointed (IP-literal dests already do)."""
-        ip = getattr(self, '_dest_ip', None)
-        return ' [%s]' % ip if ip else ''
+    def _peernote(self, sock, dest_ip, path):
+        """' [ip]' with the REAL address the relay connected to, for a DOMAIN
+        target on a path where the relay does the connect itself (direct /
+        direct-if) — read from getpeername(), so it is exactly what routing
+        used. IP-literal targets already show the address; on the upstream path
+        the target is resolved by the upstream and is not known here, so nothing
+        is added. Never raises (an un-connected socket yields '')."""
+        if dest_ip is not None or path == 'upstream':
+            return ''
+        try:
+            return ' [%s]' % sock.getpeername()[0]
+        except OSError:
+            return ''
 
     def handle_direct_connect(self, address, port):
         """direct-net path: plain socket, host routing table, no upstream,
@@ -642,7 +636,7 @@ class SocksProxy(BaseRequestHandler):
                 remote.settimeout(None)
             except Exception as err:
                 logger.error("%s CONNECT %s:%s%s path=direct → %s"
-                             % (self.cid, address, port, self._ipnote(), _err_text(err)))
+                             % (self.cid, address, port, self._peernote(remote, ip, 'direct'), _err_text(err)))
                 errno_val = getattr(err, 'errno', None)
                 rep = {
                     errno.ECONNREFUSED: 0x05,
@@ -655,7 +649,7 @@ class SocksProxy(BaseRequestHandler):
                 self.sendall(self.request, self.generate_failed_reply(rep))
                 return
 
-            logger.info('%s CONNECT %s:%s%s path=direct → ok' % (self.cid, address, port, self._ipnote()))
+            logger.info('%s CONNECT %s:%s%s path=direct → ok' % (self.cid, address, port, self._peernote(remote, ip, 'direct')))
             bind_address = remote.getsockname()
             reply = self._pack_reply(0x00, bind_address[0], bind_address[1])
             self.sendall(self.request, reply)
