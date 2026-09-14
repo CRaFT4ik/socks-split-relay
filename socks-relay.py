@@ -616,7 +616,12 @@ class SocksProxy(BaseRequestHandler):
         direct-if) — read from getpeername(), so it is exactly what routing
         used. IP-literal targets already show the address; on the upstream path
         the target is resolved by the upstream and is not known here, so nothing
-        is added. Never raises (an un-connected socket yields '')."""
+        is added. Never raises (an un-connected socket yields '').
+
+        Only emitted under verbose/DEBUG logging (-v / --debug / LOG_LEVEL=debug);
+        at the default INFO level the CONNECT line stays exactly as before."""
+        if not logger.isEnabledFor(logging.DEBUG):
+            return ''
         if dest_ip is not None or path == 'upstream':
             return ''
         try:
